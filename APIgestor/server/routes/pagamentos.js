@@ -1,0 +1,11 @@
+const router = require('express').Router();
+const c = require('../controllers/pagamentosController');
+router.get('/', c.listarPagamentos);
+router.get('/funcionarios', c.listarFuncionariosPagamento);
+router.get('/funcionario/:usuarioId', c.listarPagamentosFuncionario);
+router.get('/:id', c.buscarPagamento);
+router.post('/', c.criarPagamento);
+router.post('/funcionario/:usuarioId', c.criarPagamentoFuncionario);
+router.put('/:id', c.editarPagamento);
+router.delete('/:id', c.excluirPagamento);
+module.exports = router;

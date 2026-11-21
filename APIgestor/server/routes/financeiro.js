@@ -1,0 +1,16 @@
+const router = require('express').Router();
+const c = require('../controllers/financeiroController');
+router.delete('/limpeza/:area', c.limparRegistros);
+
+router.get('/caixas', c.listarCaixas);
+router.post('/caixas', c.abrirCaixa);
+router.put('/caixas/:id/fechar', c.fecharCaixa);
+router.put('/caixas/:id/reabrir', c.reabrirCaixa);
+router.delete('/caixas/:id', c.excluirCaixa);
+router.get('/movimentacoes', c.listarMovimentacoes);
+router.get('/relatorio-funcionarios', c.relatorioFuncionarios);
+router.post('/movimentacoes', c.criarMovimentacao);
+router.put('/movimentacoes/:id', c.editarMovimentacao);
+router.delete('/movimentacoes/:id', c.excluirMovimentacao);
+
+module.exports = router;

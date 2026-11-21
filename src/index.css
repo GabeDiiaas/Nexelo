@@ -1,0 +1,8 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap');
+
+:root{font-family:Inter,Arial,sans-serif;color:#111;background:#f7f7f7;font-synthesis:none}
+*,*::before,*::after{box-sizing:border-box;font-family:Inter,Arial,sans-serif!important}
+body{margin:0;min-width:320px}
+button,input,select,textarea{font:inherit}
+button{cursor:pointer}
+#root{min-height:100vh}

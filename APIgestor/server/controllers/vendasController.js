@@ -1,4 +1,5 @@
 const pool = require('../database');
+const { obterSessao } = require('../session');
 
 function falhar(mensagem, status = 400) {
   throw Object.assign(new Error(mensagem), { status });
@@ -209,6 +210,37 @@ async function listarVendasEmpresa(req, res) {
     return res.json({ sucesso: true, vendas: vendas.rows });
   } catch (erro) { return erroResposta(res, erro); }
 }
+async function listarMinhasVendas(req, res) {
+  try {
+    const sessao = obterSessao(req);
+    if (!sessao?.usuario?.id) falhar('Sessão não encontrada.', 401);
+    const usuario = await pool.query('SELECT cod_usu FROM usuarios WHERE id=$1', [sessao.usuario.id]);
+    if (!usuario.rows[0]?.cod_usu) falhar('Usuário sem código de identificação.', 404);
+    const vendas = await pool.query(
+      `SELECT v.*, (SELECT c.nome FROM clientes c WHERE c.id=v.cliente_id AND c.cod_emp=v.cod_emp LIMIT 1) AS cliente_nome,
+        COALESCE((SELECT json_agg(i ORDER BY i.id) FROM venda_itens i WHERE i.venda_id=v.id AND i.cod_emp=v.cod_emp),'[]'::json) AS itens
+       FROM vendas v WHERE v.cod_usu=$1 ORDER BY v.id DESC`, [usuario.rows[0].cod_usu]);
+    return res.json({ sucesso:true, vendas:vendas.rows });
+  } catch (erro) { return erroResposta(res, erro); }
+}
+async function listarVendasTodasEmpresas(req, res) {
+  try {
+    const usuario = obterSessao(req)?.usuario;
+    if (!usuario) falhar('Sessão não encontrada.', 401);
+    const admin = await pool.query(
+      `SELECT 1 FROM usuarios u LEFT JOIN funcoes f ON f.id=u.cod_perfil
+       WHERE u.id=$1 AND (u.cod_perfil=1 OR f.cod_fun::text IN ('0','1')
+       OR UPPER(COALESCE(f.nome,''))='ADMINISTRADOR')`, [usuario.id]);
+    if (!admin.rowCount) falhar('Somente administradores podem consultar todas as empresas.', 403);
+    const vendas = await pool.query(
+      `SELECT v.*, (SELECT u.nome FROM usuarios u WHERE u.cod_usu=v.cod_usu ORDER BY u.id LIMIT 1) AS vendedor_nome,
+       (SELECT c.nome FROM clientes c WHERE c.id=v.cliente_id AND c.cod_emp=v.cod_emp LIMIT 1) AS cliente_nome,
+       COALESCE((SELECT json_agg(i ORDER BY i.id) FROM venda_itens i
+         WHERE i.venda_id=v.id AND i.cod_emp=v.cod_emp),'[]'::json) AS itens
+       FROM vendas v ORDER BY v.id DESC`);
+    return res.json({ sucesso: true, vendas: vendas.rows });
+  } catch (erro) { return erroResposta(res, erro); }
+}
 async function buscarVenda(req, res) {
   try {
     const venda = await transacao(async (client) => comItens(client, await localizar(client, req)));
@@ -290,7 +322,7 @@ async function excluirVendaEmpresa(req, res) {
 async function resetarVendasEmpresa(req, res) {
   try {
     const codEmp = id(req.query.cod_emp, 'cod_emp');
-    const usuarioId = id(req.query.usuario_id, 'usuario_id');
+    const usuarioId = id(req.usuarioConfirmado.id, 'usuario_id');
     const total = await transacao(async (client) => {
       const administrador = await client.query(
         `SELECT 1 FROM usuarios u LEFT JOIN funcoes f ON f.id=u.cod_perfil
@@ -414,7 +446,7 @@ function operacaoItens(operacao) {
     } catch (erro) { return erroResposta(res, erro); }
   };
 }
-module.exports = { listarVendas, listarVendasEmpresa, buscarVenda, criarVenda, editarVenda, excluirVenda,
+module.exports = { listarVendas, listarVendasEmpresa, listarMinhasVendas, listarVendasTodasEmpresas, buscarVenda, criarVenda, editarVenda, excluirVenda,
   excluirVendaEmpresa, resetarVendasEmpresa, verificarItemEmpresa,
   listarItens: operacaoItens('listar'), buscarItem: operacaoItens('buscar'),
   criarItem: operacaoItens('criar'), editarItem: operacaoItens('editar'), excluirItem: operacaoItens('excluir') };

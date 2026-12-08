@@ -8,7 +8,7 @@ async function limparRegistros(req, res) {
     if (!usuario) falhar('Entre novamente para continuar.', 401);
     const empresa = id(req.query.cod_emp, 'cod_emp');
     const area = req.params.area;
-    if (!['caixas', 'pagamentos'].includes(area) || req.body?.confirmacao !== 'APAGAR') {
+    if (!['caixas', 'pagamentos'].includes(area)) {
       falhar('Confirmação de exclusão inválida.');
     }
     client = await pool.connect();

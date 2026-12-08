@@ -17,6 +17,8 @@ const solicitacoesComissaoRouter = require('./routes/solicitacoesComissao');
 const financeiroRouter = require('./routes/financeiro');
 const extratoRouter = require('./routes/extrato');
 const authRouter = require('./routes/auth');
+const appWebRouter = require('./routes/appWeb');
+const entregadorRouter = require('./routes/entregador');
 
 const app = express();
 
@@ -28,6 +30,8 @@ app.get('/saude', (_req, res) => {
 
 app.use('/usuarios', usuariosRouter);
 app.use('/auth', authRouter);
+app.use('/app-web', appWebRouter);
+app.use('/entregador', entregadorRouter);
 app.use('/funcionarios', funcionariosRouter);
 app.use('/cargos', cargosRouter);
 app.use('/funcoes', funcoesRouter);

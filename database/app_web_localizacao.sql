@@ -1,0 +1,7 @@
+CREATE TABLE IF NOT EXISTS public.app_web_localizacao (
+  pedido_id BIGINT PRIMARY KEY REFERENCES public.app_web_pedidos(id) ON DELETE CASCADE,
+  latitude DOUBLE PRECISION NOT NULL CHECK (latitude BETWEEN -90 AND 90),
+  longitude DOUBLE PRECISION NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+  precisao DOUBLE PRECISION CHECK (precisao >= 0),
+  atualizado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

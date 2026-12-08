@@ -1,4 +1,5 @@
 const pool = require('../database');
+const { obterSessao } = require('../session');
 
 function falhar(mensagem, status = 400) { throw Object.assign(new Error(mensagem), { status }); }
 function id(valor, campo, opcional = false) {
@@ -49,16 +50,35 @@ async function consultarSaldo(executor, codEmp, codUsu) {
 async function listarSolicitacoes(req, res) {
   try {
     const codEmp = id(req.query.cod_emp, 'cod_emp');
-    const codUsu = id(req.query.cod_usu, 'cod_usu', true);
+    const somenteMinhas = req.query.minhas === '1';
+    let codUsu = id(req.query.cod_usu, 'cod_usu', true);
+    if (somenteMinhas) {
+      const sessao = obterSessao(req);
+      if (!sessao?.usuario?.id) falhar('Sessão não encontrada.', 401);
+      const usuario = await pool.query('SELECT cod_usu FROM usuarios WHERE id=$1', [sessao.usuario.id]);
+      if (!usuario.rows[0]?.cod_usu) falhar('Usuário sem código de identificação.', 404);
+      codUsu = String(usuario.rows[0].cod_usu);
+    }
     const status = req.query.status == null || req.query.status === '' ? null : String(req.query.status).trim().toUpperCase();
     if (status && !['PENDENTE', 'APROVADA', 'RECUSADA'].includes(status)) falhar('status inválido.');
+    const todasEmpresas = req.query.todas_empresas === '1';
+    if (todasEmpresas) {
+      const usuario = obterSessao(req)?.usuario;
+      if (!usuario) falhar('Sessão não encontrada.', 401);
+      const administrador = await pool.query(
+        `SELECT 1 FROM usuarios u LEFT JOIN funcoes f ON f.id=u.cod_perfil
+          WHERE u.id=$1 AND (u.cod_perfil=1 OR f.cod_fun::text IN ('0','1')
+            OR UPPER(COALESCE(f.nome,''))='ADMINISTRADOR')`, [usuario.id]);
+      if (!administrador.rowCount) falhar('Somente administradores podem consultar todas as empresas.', 403);
+    }
     const valores = [codEmp];
-    const filtros = ['s.cod_emp=$1'];
+    const filtros = [todasEmpresas || somenteMinhas ? '$1::bigint IS NOT NULL' : 's.cod_emp=$1'];
     if (codUsu) { valores.push(codUsu); filtros.push(`s.cod_usu=$${valores.length}`); }
     if (status) { valores.push(status); filtros.push(`s.status=$${valores.length}`); }
     const resultado = await pool.query(
       `SELECT s.id,s.cod_emp,s.cod_usu,s.status,s.valor,s.forma_pagamento,s.criado_em,s.atualizado_em,
               COALESCE(f.nome,u.nome,'Usuário #' || s.cod_usu::text) AS funcionario_nome,
+              (SELECT COALESCE(e.nome_fantasia,e.razao_social) FROM empresa e WHERE e.id_empresa=s.cod_emp LIMIT 1) AS empresa_nome,
               COALESCE(ganhos.total,0) AS total_comissoes,
               COALESCE(aprovadas.total,0) AS total_aprovado,
               COALESCE(ganhos.total,0)-COALESCE(aprovadas.total,0) AS saldo_disponivel
@@ -82,7 +102,7 @@ async function listarSolicitacoes(req, res) {
         ORDER BY CASE s.status WHEN 'PENDENTE' THEN 0 WHEN 'APROVADA' THEN 1 ELSE 2 END,s.criado_em DESC,s.id DESC`,
       valores,
     );
-    const saldoCodUsu = id(req.query.saldo_cod_usu, 'saldo_cod_usu', true) || codUsu;
+    const saldoCodUsu = somenteMinhas ? codUsu : id(req.query.saldo_cod_usu, 'saldo_cod_usu', true) || codUsu;
     const saldo = saldoCodUsu ? await consultarSaldo(pool, codEmp, saldoCodUsu) : null;
     return res.json({ sucesso: true, solicitacoes: resultado.rows, saldo });
   } catch (erro) { return responderErro(res, erro); }
@@ -220,18 +240,18 @@ async function analisarSolicitacao(req, res) {
   try {
     const solicitacaoId = id(req.params.id, 'id');
     const codEmp = id(req.body?.cod_emp ?? req.query.cod_emp, 'cod_emp');
-    const analisadoPor = id(req.body?.analisado_por, 'analisado_por');
+    const sessao = obterSessao(req);
+    if (!sessao?.usuario) falhar('Sessão não encontrada.', 401);
+    const analisadoPor = id(sessao.usuario.id, 'analisado_por');
     const status = String(req.body?.status || '').trim().toUpperCase();
     if (!['APROVADA', 'RECUSADA'].includes(status)) falhar('status deve ser APROVADA ou RECUSADA.');
     client = await pool.connect();
     await client.query('BEGIN');
     const administrador = await client.query(
-      `SELECT 1 FROM usuarios u INNER JOIN funcoes f ON f.id=u.cod_perfil
-        WHERE u.id=$2 AND (u.cod_emp=$1 OR EXISTS
-          (SELECT 1 FROM usuario_empresas ue WHERE ue.cod_usu=u.cod_usu AND ue.emp_codi=$1))
-          AND (u.cod_perfil=1 OR UPPER(COALESCE(f.cod_fun,'')) IN ('1','ADMIN','ADMINISTRADOR')
-               OR UPPER(f.nome)='ADMINISTRADOR') LIMIT 1`,
-      [codEmp, analisadoPor],
+      `SELECT 1 FROM usuarios u LEFT JOIN funcoes f ON f.id=u.cod_perfil
+        WHERE u.id=$1 AND (u.cod_perfil=1 OR f.cod_fun::text IN ('0','1')
+               OR UPPER(COALESCE(f.nome,''))='ADMINISTRADOR') LIMIT 1`,
+      [analisadoPor],
     );
     if (!administrador.rows.length) falhar('Somente administradores podem analisar solicitações.', 403);
     const atual = await client.query('SELECT * FROM solicitacoes WHERE id=$1 AND cod_emp=$2 FOR UPDATE', [solicitacaoId, codEmp]);

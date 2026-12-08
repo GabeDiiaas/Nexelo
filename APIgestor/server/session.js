@@ -56,7 +56,7 @@ function lerToken(token) {
 }
 
 function opcoesCookie(maxAge) {
-  const seguro = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const seguro = process.env.COOKIE_SECURE === 'true' ? '; Secure' : '';
   return `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${seguro}`;
 }
 
@@ -66,7 +66,7 @@ function criarSessao(res, usuario, continuarConectado) {
   // Max-Age é suficiente em navegadores modernos; Expires mantém a sessão
   // persistente também em navegadores que exigem uma data absoluta.
   const persistencia = continuarConectado ? `; Max-Age=${duracao}; Expires=${new Date(Date.now() + duracao * 1000).toUTCString()}` : '';
-  const seguro = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const seguro = process.env.COOKIE_SECURE === 'true' ? '; Secure' : '';
   res.setHeader('Set-Cookie', `${nomeCookie}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/${persistencia}${seguro}`);
 }
 

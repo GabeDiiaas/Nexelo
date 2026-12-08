@@ -6,7 +6,7 @@ WITH novas_telas (cod_tela) AS (
     ('14'), -- Minhas vendas
     ('15')  -- Verificação de vendas
 )
-INSERT INTO telas (cod_perfil, cod_tela)
+INSERT INTO telas (cod_usu, cod_tela)
 SELECT NULL, novas_telas.cod_tela
 FROM novas_telas
 WHERE NOT EXISTS (

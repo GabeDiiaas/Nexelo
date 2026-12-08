@@ -1,6 +1,34 @@
 const pool = require('../database');
 const { criarSessao, obterSessao, excluirSessao } = require('../session');
 
+async function consultarSenhaUsuario(req, res) {
+  try {
+    const sessao = obterSessao(req);
+    if (!sessao?.usuario) falhar('Sessão não encontrada.', 401);
+    const empresa = id(req.query.cod_emp, 'cod_emp');
+    const usuarioId = id(req.params.id, 'id');
+    const administrador = await pool.query(
+      `SELECT 1 FROM usuarios u LEFT JOIN funcoes f ON f.id=u.cod_perfil
+       WHERE u.id=$1 AND (u.cod_perfil=1 OR f.cod_fun::text IN ('0','1')
+       OR UPPER(COALESCE(f.nome,''))='ADMINISTRADOR')
+       AND (u.cod_emp=$2 OR EXISTS
+       (SELECT 1 FROM usuario_empresas ue WHERE ue.cod_usu=u.cod_usu AND ue.emp_codi=$2))`,
+      [sessao.usuario.id, empresa],
+    );
+    if (!administrador.rowCount) falhar('Somente administradores da empresa podem consultar a senha.', 403);
+    const resultado = await pool.query(
+      `SELECT senha_hash FROM usuarios u WHERE u.id=$1 AND (u.cod_emp=$2 OR EXISTS
+       (SELECT 1 FROM usuario_empresas ue WHERE ue.cod_usu=u.cod_usu AND ue.emp_codi=$2))`,
+      [usuarioId, empresa],
+    );
+    if (!resultado.rowCount) falhar('Usuário não encontrado nesta empresa.', 404);
+    const senha = resultado.rows[0].senha_hash;
+    if (!senha || /^\$2[aby]\$|^\$argon2/i.test(senha)) falhar('A senha armazenada não pode ser exibida. Cadastre uma nova senha.', 409);
+    res.set('Cache-Control', 'no-store, private');
+    return res.json({ sucesso: true, senha });
+  } catch (erro) { return responderErro(res, erro); }
+}
+
 function falhar(mensagem, status = 400) { throw Object.assign(new Error(mensagem), { status }); }
 function id(valor, campo, opcional = false) {
   if (opcional && (valor === undefined || valor === null || valor === '')) return null;
@@ -121,7 +149,7 @@ const consultaUsuarios = `SELECT u.id,u.nome,u.email,u.cod_emp,u.cod_usu,u.cod_p
                     (SELECT 1 FROM usuario_empresas ue WHERE ue.cod_usu=u.cod_usu))),
            '[]'::json) AS empresas
   FROM usuarios u LEFT JOIN funcionarios f ON f.cod_usu=u.cod_usu AND f.cod_emp=$1
-  LEFT JOIN funcoes p ON p.id=u.cod_perfil AND (p.cod_emp=$1 OR p.cod_emp IS NULL)`;
+  LEFT JOIN funcoes p ON p.id=u.cod_perfil`;
 
 function serializarUsuario(usuario) {
   return { id: usuario.id, nome: usuario.nome, email: usuario.email, cod_emp: usuario.cod_emp, cod_usu: usuario.cod_usu,
@@ -163,7 +191,8 @@ async function consultarVinculos(funcionarioId, codPerfil, empresa) {
   }
 }
 async function buscarUsuario(empresa, usuario) {
-  const resultado = await pool.query(`${consultaUsuarios} WHERE u.cod_emp=$1 AND u.id=$2`, [empresa, usuario]);
+  const resultado = await pool.query(`${consultaUsuarios} WHERE u.id=$2 AND (u.cod_emp=$1 OR EXISTS
+    (SELECT 1 FROM usuario_empresas ue WHERE ue.cod_usu=u.cod_usu AND ue.emp_codi=$1))`, [empresa, usuario]);
   return resultado.rows[0] ? serializarUsuario(resultado.rows[0]) : null;
 }
 async function listarUsuarios(req, res) {
@@ -281,7 +310,19 @@ async function editarUsuario(req, res) {
     const empresa = id(req.query.cod_emp, 'cod_emp');
     const usuarioId = id(req.params.id, 'id');
     const usuario = dados(req.body, true);
-    await consultarVinculos(usuario.funcionarioId, usuario.codPerfil, empresa);
+    const atual = await pool.query(
+      `SELECT cod_perfil FROM usuarios u WHERE u.id=$1 AND (u.cod_emp=$2 OR EXISTS
+        (SELECT 1 FROM usuario_empresas ue WHERE ue.cod_usu=u.cod_usu AND ue.emp_codi=$2))`,
+      [usuarioId, empresa],
+    );
+    if (!atual.rowCount) return res.status(404).json({ sucesso: false, mensagem: 'Usuário não encontrado.' });
+    const perfilMantido=usuario.codPerfil!==null&&String(atual.rows[0].cod_perfil)===String(usuario.codPerfil);
+    if (!perfilMantido) await consultarVinculos(usuario.funcionarioId, usuario.codPerfil, empresa);
+    else if (usuario.funcionarioId!==null) {
+      const funcionario=await pool.query('SELECT cod_perfil,ativo FROM funcionarios WHERE id=$1 AND cod_emp=$2', [usuario.funcionarioId,empresa]);
+      if (!funcionario.rowCount||funcionario.rows[0].ativo===false||String(funcionario.rows[0].cod_perfil||'')!==String(usuario.codPerfil))
+        falhar('O funcionário deve estar ativo e possuir a mesma função do usuário.', 400);
+    }
     if (usuario.funcionarioId !== null) {
       const existente = await pool.query(
         `SELECT u.id FROM usuarios u INNER JOIN funcionarios f ON f.cod_usu=u.cod_usu
@@ -292,7 +333,9 @@ async function editarUsuario(req, res) {
     const resultado = await pool.query(
       `UPDATE usuarios SET nome=$1,email=$2,senha_hash=CASE WHEN $3::text IS NULL THEN senha_hash ELSE $3 END,
          chave_acesso=CASE WHEN $4::text IS NULL THEN chave_acesso ELSE $4 END,
-         cod_perfil=$5,codigo=$6 WHERE cod_emp=$7 AND id=$8 RETURNING id,cod_usu`,
+         cod_perfil=$5,codigo=COALESCE($6,codigo) WHERE id=$8 AND (cod_emp=$7 OR EXISTS
+           (SELECT 1 FROM usuario_empresas ue WHERE ue.cod_usu=usuarios.cod_usu AND ue.emp_codi=$7))
+         RETURNING id,cod_usu`,
       [usuario.nome, usuario.email, usuario.senha, usuario.chaveAcesso, usuario.codPerfil, usuario.codigo, empresa, usuarioId],
     );
     if (!resultado.rows.length) return res.status(404).json({ sucesso: false, mensagem: 'Usuário não encontrado.' });
@@ -384,5 +427,5 @@ async function logout(req, res) {
   return res.json({ sucesso: true });
 }
 
-module.exports = { login, listarUsuarios, listarFuncoes, listarPermissoes, salvarPermissoes,
+module.exports = { consultarSenhaUsuario, login, listarUsuarios, listarFuncoes, listarPermissoes, salvarPermissoes,
   criarUsuario, editarUsuario, excluirUsuario, consultarPreferenciaNotificacoes, atualizarPreferenciaNotificacoes, consultarSessao, logout };

@@ -1,0 +1,2 @@
+ALTER TABLE public.app_web_pedidos
+  ADD COLUMN IF NOT EXISTS agendado_para TIMESTAMP WITHOUT TIME ZONE;

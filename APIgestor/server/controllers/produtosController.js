@@ -138,13 +138,16 @@ async function salvarProduto(req, res) {
   const imagemInformada = corpo.imagem !== undefined;
   const imagem = imagemParaBuffer(corpo.imagem);
 
+  let client;
   try {
     await garantirEstoquePorEmpresa();
     const empresa = codEmpresa(req);
+    client = await pool.connect();
+    await client.query('BEGIN');
     let resultado;
     if (editar) {
       valores.push(imagemInformada, imagem ?? null, String(corpo.id), empresa);
-      resultado = await pool.query(
+      resultado = await client.query(
         `UPDATE produtos SET
            cod_prod = $1, codigo_barras = $2, nome = $3, descricao = $4,
            unidade = $5, preco_custo = $6, preco_venda = $7,
@@ -159,10 +162,11 @@ async function salvarProduto(req, res) {
         valores,
       );
       if (!resultado.rows[0]) {
+        await client.query('ROLLBACK');
         return res.status(404).json({ sucesso: false, mensagem: 'Produto não encontrado.' });
       }
     } else {
-      resultado = await pool.query(
+      resultado = await client.query(
         `INSERT INTO produtos
            (cod_prod, codigo_barras, nome, descricao, unidade, preco_custo,
              preco_venda, estoque, ativo, comissao, cod_categoria, imagem, cod_emp, criado_em, atualizado_em)
@@ -179,24 +183,27 @@ async function salvarProduto(req, res) {
         const informado = estoques[empresaId];
         const estoqueEmpresa = informado === undefined || informado === '' ? resultado.rows[0].estoque : informado;
         if (!['string', 'number'].includes(typeof estoqueEmpresa) || !/^\d+(\.\d{1,2})?$/.test(String(estoqueEmpresa))) {
+          await client.query('ROLLBACK');
           return res.status(400).json({ sucesso: false, mensagem: 'O estoque de cada empresa deve ser um número não negativo com até duas casas decimais.' });
         }
       }
-      await pool.query('DELETE FROM produtos_empresas WHERE cod_prod=$1', [resultado.rows[0].id]);
+      await client.query('DELETE FROM produtos_empresas WHERE cod_prod=$1', [resultado.rows[0].id]);
       for (const empresaId of empresas) {
         const informado = estoques[empresaId];
         const estoqueEmpresa = informado === undefined || informado === '' ? resultado.rows[0].estoque : informado;
-        await pool.query('INSERT INTO produtos_empresas (cod_prod,cod_emp,estoque,ativo) VALUES ($1,$2,$3,TRUE) ON CONFLICT (cod_prod,cod_emp) DO UPDATE SET estoque=$3,ativo=TRUE', [resultado.rows[0].id, empresaId, estoqueEmpresa]);
+        await client.query('INSERT INTO produtos_empresas (cod_prod,cod_emp,estoque,ativo) VALUES ($1,$2,$3,TRUE) ON CONFLICT (cod_prod,cod_emp) DO UPDATE SET estoque=$3,ativo=TRUE', [resultado.rows[0].id, empresaId, estoqueEmpresa]);
       }
       resultado.rows[0].empresa_ids = empresas;
       resultado.rows[0].empresa_estoques = Object.fromEntries(empresas.map((empresaId) => [empresaId, estoques[empresaId] === undefined || estoques[empresaId] === '' ? resultado.rows[0].estoque : estoques[empresaId]]));
     }
+    await client.query('COMMIT');
     return res.status(editar ? 200 : 201).json({
       sucesso: true,
       mensagem: editar ? 'Produto atualizado com sucesso.' : 'Produto criado com sucesso.',
       produto: serializarProduto(resultado.rows[0]),
     });
   } catch (erro) {
+    if (client) await client.query('ROLLBACK').catch(() => undefined);
     if (erro.status) return res.status(erro.status).json({ sucesso: false, mensagem: erro.message });
     if (erro.code === '23505') {
       return res.status(409).json({ sucesso: false, mensagem: 'Já existe um produto com os dados únicos informados.' });
@@ -206,7 +213,7 @@ async function salvarProduto(req, res) {
     }
     console.error('Erro ao salvar produto:', erro);
     return res.status(500).json({ sucesso: false, mensagem: 'Erro interno do servidor.' });
-  }
+  } finally { if (client) client.release(); }
 }
 
 module.exports = { listarProdutos, salvarProduto };

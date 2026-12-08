@@ -1,10 +1,13 @@
 const router = require('express').Router();
 const controller = require('../controllers/vendasController');
+const exigirCredencial = require('../middleware/exigirCredencial');
 
 router.get('/', controller.listarVendas);
 router.post('/', controller.criarVenda);
 router.get('/empresa', controller.listarVendasEmpresa);
-router.delete('/empresa', controller.resetarVendasEmpresa);
+router.get('/todas-empresas', controller.listarVendasTodasEmpresas);
+router.get('/minhas', controller.listarMinhasVendas);
+router.delete('/empresa', exigirCredencial, controller.resetarVendasEmpresa);
 router.delete('/empresa/:idVenda', controller.excluirVendaEmpresa);
 router.put('/empresa/:idVenda/itens/:id/verificar', controller.verificarItemEmpresa);
 router.get('/:codVenda', controller.buscarVenda);

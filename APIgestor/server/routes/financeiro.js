@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const c = require('../controllers/financeiroController');
-router.delete('/limpeza/:area', c.limparRegistros);
+const exigirCredencial = require('../middleware/exigirCredencial');
+router.delete('/limpeza/:area', exigirCredencial, c.limparRegistros);
 
 router.get('/caixas', c.listarCaixas);
 router.post('/caixas', c.abrirCaixa);

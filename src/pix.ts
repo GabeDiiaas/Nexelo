@@ -2,7 +2,7 @@ type PixCompany = { chave_pix: string; nome_fantasia: string; razao_social: stri
 
 const byteLength = (value: string) => new TextEncoder().encode(value).length
 
-export function pixField(id: string, value: string) {
+export function pixField(id: string, value: string) { 
   const length = byteLength(value)
   if (!/^\d{2}$/.test(id) || length > 99) throw new Error(`Campo PIX ${id} possui tamanho inválido.`)
   return `${id}${String(length).padStart(2, '0')}${value}`

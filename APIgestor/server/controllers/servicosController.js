@@ -82,13 +82,25 @@ async function salvarServico(req, res) {
   const editar = req.body.id !== undefined;
   const valores = ['codigo', 'nome', 'descricao', 'valor', 'duracao_minutos', 'ativo', 'comissao', 'cod_categoria']
     .map((campo) => servico[campo]);
+  let client;
   try {
     const empresa = codEmpresa(req);
+    client = await pool.connect();
+    await client.query('BEGIN');
+    if (!editar && !servico.codigo) {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`servicos-codigo:${empresa}`]);
+      const proximo = await client.query(
+        `SELECT (COALESCE(MAX(CASE WHEN codigo ~ '^[0-9]{1,28}$' THEN codigo::numeric END),0)+1)::text AS codigo
+           FROM servicos WHERE cod_emp=$1`, [empresa],
+      );
+      servico.codigo = proximo.rows[0].codigo;
+      valores[0] = servico.codigo;
+    }
     let resultado;
     if (editar) {
       valores.push(String(req.body.id), empresa);
-      resultado = await pool.query(
-        `UPDATE servicos SET codigo = $1, nome = $2, descricao = $3,
+      resultado = await client.query(
+        `UPDATE servicos SET codigo = COALESCE($1,codigo), nome = $2, descricao = $3,
            valor = $4, duracao_minutos = $5, ativo = $6, comissao = $7, cod_categoria = $8
          WHERE id = $9 AND (cod_emp = $10 OR EXISTS (
            SELECT 1 FROM servicos_empresas se
@@ -96,31 +108,34 @@ async function salvarServico(req, res) {
          )) RETURNING *`, valores,
       );
       if (!resultado.rows[0]) {
+        await client.query('ROLLBACK');
         return res.status(404).json({ sucesso: false, mensagem: 'Serviço não encontrado.' });
       }
     } else {
-      resultado = await pool.query(
+      resultado = await client.query(
         `INSERT INTO servicos (codigo, nome, descricao, valor, duracao_minutos, ativo, comissao, cod_categoria, cod_emp, criado_em)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP) RETURNING *`, [...valores, empresa],
       );
     }
     if (Array.isArray(req.body.empresas)) {
       const empresas = [...new Set(req.body.empresas.map(String).filter((value) => /^[1-9]\d*$/.test(value)))];
-      await pool.query('DELETE FROM servicos_empresas WHERE cod_servico=$1', [resultado.rows[0].id]);
+      await client.query('DELETE FROM servicos_empresas WHERE cod_servico=$1', [resultado.rows[0].id]);
       for (const empresaId of empresas) {
-        await pool.query(
+        await client.query(
           'INSERT INTO servicos_empresas (cod_servico,cod_emp,ativo) VALUES ($1,$2,TRUE) ON CONFLICT (cod_servico,cod_emp) DO UPDATE SET ativo=TRUE',
           [resultado.rows[0].id, empresaId],
         );
       }
       resultado.rows[0].empresa_ids = empresas;
     }
+    await client.query('COMMIT');
     return res.status(editar ? 200 : 201).json({
       sucesso: true,
       mensagem: editar ? 'Serviço atualizado com sucesso.' : 'Serviço criado com sucesso.',
       servico: resultado.rows[0],
     });
   } catch (erro) {
+    if (client) await client.query('ROLLBACK').catch(() => undefined);
     if (erro.status) return res.status(erro.status).json({ sucesso: false, mensagem: erro.message });
     if (erro.code === '23505') {
       return res.status(409).json({ sucesso: false, mensagem: 'Já existe um serviço com os dados únicos informados.' });
@@ -128,7 +143,7 @@ async function salvarServico(req, res) {
     if (erro.code === '23503') return res.status(409).json({ sucesso: false, mensagem: 'A categoria selecionada não existe nesta empresa.' });
     console.error('Erro ao salvar serviço:', erro);
     return res.status(500).json({ sucesso: false, mensagem: 'Erro interno do servidor.' });
-  }
+  } finally { if (client) client.release(); }
 }
 
 module.exports = { listarServicos, salvarServico };

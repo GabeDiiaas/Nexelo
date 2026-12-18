@@ -1,7 +1,9 @@
 const { beforeEach, test } = require('node:test');
 const assert = require('node:assert/strict');
 const pool = require('../server/database');
-const { login, listarUsuarios, listarPermissoes, salvarPermissoes, criarUsuario, editarUsuario, excluirUsuario, consultarSessao, logout } = require('../server/controllers/usuariosController');
+const { login, listarUsuarios, listarPermissoes, salvarPermissoes, criarUsuario, editarUsuario, excluirUsuario, alterarAcessoUsuario, consultarSessao, logout } = require('../server/controllers/usuariosController');
+const { criarSessao } = require('../server/session');
+const app = require('../server/app');
 
 beforeEach(() => {
   pool.query = async () => ({ rows: [] });
@@ -25,6 +27,12 @@ function criarResposta() {
       return this;
     },
   };
+}
+
+function sessaoUsuario(id, versao_acesso = 0) {
+  const resposta = criarResposta();
+  criarSessao(resposta, { id, versao_acesso }, false);
+  return { cookie: resposta.headers['Set-Cookie'].split(';')[0] };
 }
 
 async function executarLogin(corpo) {
@@ -338,8 +346,40 @@ test('exclui usuário somente dentro da empresa', async () => {
     return { rows: [{ id: '8' }] };
   };
   const resposta = criarResposta();
-  await excluirUsuario({ query: { cod_emp: '10' }, params: { id: '8' } }, resposta);
+  await excluirUsuario({ headers: sessaoUsuario(1), query: { cod_emp: '10' }, params: { id: '8' } }, resposta);
   assert.equal(resposta.statusCode, 200);
+});
+
+test('acesso do usuário pode ser alterado sem permitir a desativação da própria conta', async () => {
+  const headers = sessaoUsuario(1);
+  let consultas = 0;
+  pool.query = async (sql, params) => {
+    consultas++;
+    assert.match(sql, /UPDATE usuarios SET acesso_ativo/);
+    assert.match(sql, /versao_acesso=versao_acesso\+CASE/);
+    assert.deepEqual(params, ['8', false]);
+    return { rowCount: 1, rows: [{ acesso_ativo: false }] };
+  };
+  const outro = criarResposta();
+  await alterarAcessoUsuario({ headers, params: { id: '8' }, body: { ativo: false } }, outro);
+  assert.equal(outro.statusCode, 200);
+  assert.equal(outro.corpo.ativo, false);
+  const proprio = criarResposta();
+  await alterarAcessoUsuario({ headers, params: { id: '1' }, body: { ativo: false } }, proprio);
+  assert.equal(proprio.statusCode, 403);
+  assert.equal(consultas, 1);
+});
+
+test('sessão anterior não recupera acesso quando a conta é reativada', async () => {
+  const validar = app.router.stack.find(layer => layer.name === 'validarAcessoSessao').handle;
+  pool.query = async () => ({ rows: [{ acesso_ativo: true, versao_acesso: 2 }] });
+  const antiga = criarResposta();
+  await validar({ path: '/auth/session', headers: sessaoUsuario(8) }, antiga, () => assert.fail('Sessão antiga aceita'));
+  assert.equal(antiga.statusCode, 401);
+  const nova = criarResposta();
+  let liberado = false;
+  await validar({ path: '/auth/session', headers: sessaoUsuario(8, 2) }, nova, () => { liberado = true; });
+  assert.equal(liberado, true);
 });
 
 test('informa corretamente quando o código interno pertence a outro usuário', async () => {

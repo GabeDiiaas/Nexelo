@@ -46,3 +46,52 @@ test('entrega protegida exige código antes de confirmar ganho',async()=>{
   const res=response();await handler('/:empresa/:pedido/:acao')({entregador:{id:'7',editar:true},params:{empresa:'1',pedido:'11',acao:'entregar'},body:{}},res);
   assert.equal(res.codigo,400);assert.equal(comandos.at(-1),'ROLLBACK');assert.equal(comandos.some(sql=>sql.startsWith('UPDATE app_web_entregas')),false);
 });
+
+test('confirma a chegada em rota sem finalizar a entrega e preserva o primeiro horário',async()=>{
+  const comandos=[];
+  const chegada='2026-12-08T18:00:00.000Z';
+  pool.connect=async()=>({release(){},async query(sql,args){
+    comandos.push({sql,args});
+    if(sql.includes('FOR UPDATE'))return {rows:[{status:'SAIU_ENTREGA',entrega_status:'EM_ROTA',entrega_id:'2',codigo_entrega_hash:'hash'}]};
+    if(sql.startsWith('UPDATE app_web_entregas'))return {rows:[{chegada_em:chegada}]};
+    return {rows:[]};
+  }});
+  const res=response();
+  await handler('/:empresa/:pedido/:acao')({entregador:{id:'7',editar:true},params:{empresa:'1',pedido:'11',acao:'chegar'}},res);
+  assert.equal(res.codigo,200);
+  assert.equal(res.body.chegada_em,chegada);
+  assert.match(comandos[2].sql,/COALESCE\(chegada_em,CURRENT_TIMESTAMP\)/);
+  assert.deepEqual(comandos[2].args,['2']);
+  assert.equal(comandos.some(({sql})=>sql.startsWith('UPDATE app_web_pedidos')),false);
+  assert.equal(comandos.at(-1).sql,'COMMIT');
+});
+
+test('recusa confirmação de chegada para uma entrega fora de rota',async()=>{
+  const comandos=[];
+  pool.connect=async()=>({release(){},async query(sql){
+    comandos.push(sql);
+    return {rows:sql.includes('FOR UPDATE')?[{status:'PRONTO',entrega_status:'ACEITA',entrega_id:'2'}]:[]};
+  }});
+  const res=response();
+  await handler('/:empresa/:pedido/:acao')({entregador:{id:'7',editar:true},params:{empresa:'1',pedido:'11',acao:'chegar'}},res);
+  assert.equal(res.codigo,409);
+  assert.equal(comandos.at(-1),'ROLLBACK');
+});
+
+test('limpeza restrita ao administrador e ao seu histórico encerrado na loja',async t=>{
+  const clear=handler('/:empresa/historico');
+  const query=t.mock.method(pool,'query',async()=>({rowCount:2}));
+  const req={params:{empresa:'3'},entregador:{id:'7',administrador:false,editar:true}};
+  const denied=response();
+  await clear(req,denied);
+  assert.equal(denied.codigo,403);
+  assert.equal(query.mock.callCount(),0);
+  req.entregador.administrador=true;
+  const ok=response();
+  await clear(req,ok);
+  assert.deepEqual(ok.body,{total:2});
+  assert.equal(query.mock.callCount(),1);
+  const [sql,params]=query.mock.calls[0].arguments;
+  assert.match(sql,/DELETE FROM app_web_entregas WHERE cod_emp=\$1 AND entregador_id=\$2 AND status IN \('CONCLUIDA','CANCELADA'\)/);
+  assert.deepEqual(params,['3','7']);
+});

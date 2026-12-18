@@ -1,0 +1,3 @@
+ALTER TABLE public.app_web_config
+  ADD COLUMN IF NOT EXISTS formas_pagamento JSONB NOT NULL
+  DEFAULT '["PIX","DINHEIRO","CARTAO_CREDITO","CARTAO_DEBITO"]'::jsonb;

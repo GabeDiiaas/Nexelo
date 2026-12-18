@@ -1,0 +1,3 @@
+ALTER TABLE suporte_mensagens
+  ADD COLUMN IF NOT EXISTS imagem BYTEA,
+  ADD COLUMN IF NOT EXISTS imagem_tipo TEXT;

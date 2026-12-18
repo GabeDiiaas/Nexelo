@@ -14,7 +14,7 @@ dist-ssr
 .env
 .env.*
 !.env.example
-!.env.development
+!.env.development 
 !.env.production
 
 # Editor directories and files

@@ -12,3 +12,10 @@ test('os pedidos avançam na ordem esperada e não pulam etapas', () => {
   assert.equal(statusAnteriorPermitido('PENDENTE'), null);
   assert.equal(statusAnteriorPermitido('__proto__'), null);
 });
+
+test('retirada vai de pronto para concluído sem entrar em rota', () => {
+  assert.equal(statusAnteriorPermitido('SAIU_ENTREGA', 'RETIRADA'), null);
+  assert.ok(statusAnteriorPermitido('ENTREGUE', 'RETIRADA').includes('PRONTO'));
+  assert.ok(statusAnteriorPermitido('ENTREGUE', 'RETIRADA').includes('SAIU_ENTREGA'));
+  assert.deepEqual(statusAnteriorPermitido('ENTREGUE', 'ENTREGA'), ['SAIU_ENTREGA']);
+});

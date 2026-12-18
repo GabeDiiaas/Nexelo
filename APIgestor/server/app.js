@@ -19,6 +19,9 @@ const extratoRouter = require('./routes/extrato');
 const authRouter = require('./routes/auth');
 const appWebRouter = require('./routes/appWeb');
 const entregadorRouter = require('./routes/entregador');
+const suporteRouter = require('./routes/suporte');
+const pool = require('./database');
+const { obterSessao } = require('./session');
 
 const app = express();
 
@@ -28,10 +31,30 @@ app.get('/saude', (_req, res) => {
   res.status(200).json({ status: 'ok' });
 });
 
+app.use(async function validarAcessoSessao(req, res, next) {
+  if (req.path === '/usuarios/login' || req.path === '/auth/logout' || req.path.startsWith('/app-web/publico/')) return next();
+  if (req.path.startsWith('/suporte/central/')) return next();
+  try {
+    const usuario = obterSessao(req)?.usuario;
+    if (!usuario) return next();
+    const { rows } = await pool.query(
+      'SELECT acesso_ativo, versao_acesso FROM usuarios WHERE id=$1', [usuario.id],
+    );
+    if (!rows[0]?.acesso_ativo || rows[0].versao_acesso !== (usuario.versao_acesso ?? 0)) {
+      return res.status(401).json({ sucesso: false, mensagem: 'Seu acesso foi encerrado. Entre novamente para continuar.' });
+    }
+    return next();
+  } catch (erro) {
+    console.error('Erro ao validar acesso da sessão:', erro.code || erro.name);
+    return res.status(503).json({ sucesso: false, mensagem: 'Não foi possível verificar o acesso.' });
+  }
+});
+
 app.use('/usuarios', usuariosRouter);
 app.use('/auth', authRouter);
 app.use('/app-web', appWebRouter);
 app.use('/entregador', entregadorRouter);
+app.use('/suporte', suporteRouter);
 app.use('/funcionarios', funcionariosRouter);
 app.use('/cargos', cargosRouter);
 app.use('/funcoes', funcoesRouter);

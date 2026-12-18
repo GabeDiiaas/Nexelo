@@ -33,12 +33,12 @@ function assinatura(conteudo) {
   return createHmac('sha256', segredoSessao()).update(conteudo).digest('base64url');
 }
 
-function criarToken(usuario, duracao) {
-  const conteudo = deflateRawSync(Buffer.from(JSON.stringify({ usuario, expiraEm: Date.now() + duracao * 1000 }))).toString('base64url');
+function criarToken(usuario, duracao, escopo = 'gestao') {
+  const conteudo = deflateRawSync(Buffer.from(JSON.stringify({ usuario, escopo, expiraEm: Date.now() + duracao * 1000 }))).toString('base64url');
   return `${conteudo}.${assinatura(conteudo)}`;
 }
 
-function lerToken(token) {
+function lerToken(token, escopo = 'gestao') {
   if (!token || tokensRevogados.has(token)) return null;
   const separador = token.lastIndexOf('.');
   if (separador < 1) return null;
@@ -48,7 +48,7 @@ function lerToken(token) {
   if (recebida.length !== esperada.length || !timingSafeEqual(recebida, esperada)) return null;
   try {
     const sessao = JSON.parse(inflateRawSync(Buffer.from(conteudo, 'base64url'), { maxOutputLength: 64 * 1024 }).toString('utf8'));
-    if (!sessao?.usuario || !Number.isFinite(sessao.expiraEm) || sessao.expiraEm <= Date.now()) return null;
+    if (!sessao?.usuario || (sessao.escopo ?? 'gestao') !== escopo || !Number.isFinite(sessao.expiraEm) || sessao.expiraEm <= Date.now()) return null;
     return sessao;
   } catch {
     return null;
@@ -83,4 +83,18 @@ function excluirSessao(req, res) {
   res.setHeader('Set-Cookie', `${nomeCookie}=; ${opcoesCookie(0)}`);
 }
 
-module.exports = { criarSessao, obterSessao, excluirSessao };
+const cookieSuporte='nexelo_tomticket';
+const opcoesSuporte=()=>({httpOnly:true,sameSite:'strict',secure:process.env.COOKIE_SECURE==='true',path:'/'});
+function criarSessaoSuporte(res,usuario) {
+  const duracao=8*60*60;
+  res.cookie(cookieSuporte,criarToken(usuario,duracao,'tomticket'),{...opcoesSuporte(),maxAge:duracao*1000});
+}
+function obterSessaoSuporte(req) {
+  return lerToken(cookies(req)[cookieSuporte],'tomticket');
+}
+function excluirSessaoSuporte(req,res) {
+  const token=cookies(req)[cookieSuporte],sessao=lerToken(token,'tomticket');
+  if(sessao)tokensRevogados.set(token,sessao.expiraEm);
+  res.clearCookie(cookieSuporte,opcoesSuporte());
+}
+module.exports = { criarSessao, obterSessao, excluirSessao, criarSessaoSuporte, obterSessaoSuporte, excluirSessaoSuporte };

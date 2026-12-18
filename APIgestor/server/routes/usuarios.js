@@ -16,6 +16,7 @@ router.put('/:id/notificacoes', c.atualizarPreferenciaNotificacoes);
 router.get('/', c.listarUsuarios);
 router.post('/', c.criarUsuario);
 router.put('/:id', c.editarUsuario);
-router.delete('/:id', c.excluirUsuario);
+router.patch('/:id/acesso', exigirAdministrador, c.alterarAcessoUsuario);
+router.delete('/:id', exigirAdministrador, c.excluirUsuario);
 
 module.exports = router;

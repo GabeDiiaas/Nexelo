@@ -1,0 +1,1 @@
+ALTER TABLE suporte_chamados ADD COLUMN IF NOT EXISTS avaliacao SMALLINT CHECK (avaliacao BETWEEN 1 AND 5);

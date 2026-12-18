@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const pool = require('../database');
 const { obterSessao } = require('../session');
+const { resumoDescontoPedido } = require('../utils/cupons');
 const { verificarCodigoEntrega } = require('../utils/codigoEntrega');
 const idValido = valor => /^[1-9]\d{0,17}$/.test(String(valor || ''));
 
@@ -21,15 +22,28 @@ async function autorizar(req,res,next) {
   } catch(erro){console.error('Acesso do entregador:',erro);return res.status(500).json({mensagem:'Não foi possível validar o acesso.'});}
 }
 router.use('/:empresa',autorizar);
+router.delete('/:empresa/historico',async(req,res)=>{
+  if(!req.entregador.administrador)return res.status(403).json({mensagem:'Somente administradores podem limpar o histórico.'});
+  try {
+    const result=await pool.query(
+      "DELETE FROM app_web_entregas WHERE cod_emp=$1 AND entregador_id=$2 AND status IN ('CONCLUIDA','CANCELADA')",
+      [req.params.empresa,req.entregador.id]
+    );
+    return res.json({total:result.rowCount});
+  } catch(erro){
+    console.error('Limpeza do histórico de entregas:',erro);
+    return res.status(500).json({mensagem:'Não foi possível limpar o histórico de entregas.'});
+  }
+});
 router.get('/:empresa',async(req,res)=>{
   try {
     res.set('Cache-Control','no-store, private');
     const [disponiveis,minhas,resumo]=await Promise.all([
-      pool.query(`SELECT p.id,p.cliente_nome,p.endereco_entrega,p.bairro_entrega,p.taxa_entrega,p.status,p.criado_em FROM app_web_pedidos p WHERE p.cod_emp=$1 AND p.tipo_entrega='ENTREGA' AND p.status IN ('APROVADO','PREPARO','PRONTO') AND NOT EXISTS (SELECT 1 FROM app_web_entregas e WHERE e.pedido_id=p.id) ORDER BY p.criado_em,p.id`,[req.params.empresa]),
-      pool.query(`SELECT e.id,e.pedido_id,e.pedido_numero,e.cliente_nome,e.telefone,e.endereco_entrega,e.bairro_entrega,e.taxa,e.status,e.aceita_em,e.finalizada_em,p.status AS pedido_status,(p.codigo_entrega_hash IS NOT NULL) AS exige_codigo_entrega FROM app_web_entregas e LEFT JOIN app_web_pedidos p ON p.id=e.pedido_id WHERE e.cod_emp=$1 AND e.entregador_id=$2 ORDER BY e.aceita_em DESC LIMIT 200`,[req.params.empresa,req.entregador.id]),
+      pool.query(`SELECT p.id,p.cliente_nome,p.endereco_entrega,p.bairro_entrega,p.taxa_entrega,p.status,p.criado_em,p.itens,p.total FROM app_web_pedidos p WHERE p.cod_emp=$1 AND p.tipo_entrega='ENTREGA' AND p.status IN ('APROVADO','PREPARO','PRONTO') AND NOT EXISTS (SELECT 1 FROM app_web_entregas e WHERE e.pedido_id=p.id) ORDER BY p.criado_em,p.id`,[req.params.empresa]),
+      pool.query(`SELECT e.id,e.pedido_id,e.pedido_numero,e.cliente_nome,e.telefone,e.endereco_entrega,e.bairro_entrega,e.taxa,e.status,e.aceita_em,e.finalizada_em,to_jsonb(e)->>'chegada_em' AS chegada_em,p.itens,p.total,p.status AS pedido_status,(p.codigo_entrega_hash IS NOT NULL) AS exige_codigo_entrega FROM app_web_entregas e LEFT JOIN app_web_pedidos p ON p.id=e.pedido_id WHERE e.cod_emp=$1 AND e.entregador_id=$2 ORDER BY e.aceita_em DESC LIMIT 200`,[req.params.empresa,req.entregador.id]),
       pool.query(`SELECT COUNT(*) FILTER (WHERE status='CONCLUIDA') AS concluidas,COALESCE(SUM(taxa) FILTER (WHERE status='CONCLUIDA'),0) AS ganhos,COUNT(*) FILTER (WHERE status IN ('ACEITA','EM_ROTA') AND pedido_id IS NOT NULL) AS em_andamento,COALESCE(SUM(taxa) FILTER (WHERE status IN ('ACEITA','EM_ROTA') AND pedido_id IS NOT NULL),0) AS previsto FROM app_web_entregas WHERE cod_emp=$1 AND entregador_id=$2`,[req.params.empresa,req.entregador.id])
     ]);
-    return res.json({disponiveis:disponiveis.rows,minhas:minhas.rows,resumo:resumo.rows[0],pode_aceitar:Boolean(req.entregador.administrador||req.entregador.inserir),pode_atualizar:Boolean(req.entregador.administrador||req.entregador.editar)});
+    return res.json({disponiveis:disponiveis.rows.map(resumoDescontoPedido),minhas:minhas.rows.map(resumoDescontoPedido),resumo:resumo.rows[0],pode_limpar:Boolean(req.entregador.administrador),pode_aceitar:Boolean(req.entregador.administrador||req.entregador.inserir),pode_atualizar:Boolean(req.entregador.administrador||req.entregador.editar)});
   }catch(erro){console.error('Listar entregas:',erro);return res.status(500).json({mensagem:'Não foi possível carregar as entregas. Verifique a instalação do banco.'})}
 });
 router.post('/:empresa/:pedido/aceitar',async(req,res)=>{
@@ -56,10 +70,16 @@ router.post('/:empresa/:pedido/localizacao',async(req,res)=>{
 });
 router.post('/:empresa/:pedido/:acao',async(req,res)=>{
   if(!req.entregador.administrador&&!req.entregador.editar)return res.status(403).json({mensagem:'Você não tem permissão para atualizar entregas.'});
-  const {acao,pedido,empresa}=req.params;if(!idValido(pedido)||!['sair','entregar'].includes(acao))return res.status(400).json({mensagem:'Operação inválida.'});
+  const {acao,pedido,empresa}=req.params;if(!idValido(pedido)||!['sair','chegar','entregar'].includes(acao))return res.status(400).json({mensagem:'Operação inválida.'});
   let client;try{client=await pool.connect();await client.query('BEGIN');
     const resultado=await client.query(`SELECT p.status,p.codigo_entrega_hash,p.codigo_entrega_tentativas,p.codigo_entrega_bloqueado_ate,(p.codigo_entrega_bloqueado_ate>CURRENT_TIMESTAMP) AS bloqueado,e.id AS entrega_id,e.status AS entrega_status FROM app_web_pedidos p JOIN app_web_entregas e ON e.pedido_id=p.id WHERE p.id=$1 AND p.cod_emp=$2 AND e.entregador_id=$3 FOR UPDATE OF p,e`,[pedido,empresa,req.entregador.id]);const atual=resultado.rows[0];
-    if(!atual||!['ACEITA','EM_ROTA'].includes(atual.entrega_status)||(acao==='sair'&&atual.status!=='PRONTO')||(acao==='entregar'&&atual.status!=='SAIU_ENTREGA')){await client.query('ROLLBACK');return res.status(409).json({mensagem:'A entrega não está nessa etapa. Atualize a lista.'})}
+    const etapaValida = acao==='sair' ? atual?.status==='PRONTO' : atual?.status==='SAIU_ENTREGA';
+    if(!atual||!etapaValida||!['ACEITA','EM_ROTA'].includes(atual.entrega_status)||(acao==='chegar'&&atual.entrega_status!=='EM_ROTA')){await client.query('ROLLBACK');return res.status(409).json({mensagem:'A entrega não está nessa etapa. Atualize a lista.'})}
+    if(acao==='chegar'){
+      const result = await client.query('UPDATE app_web_entregas SET chegada_em=COALESCE(chegada_em,CURRENT_TIMESTAMP) WHERE id=$1 RETURNING chegada_em',[atual.entrega_id]);
+      await client.query('COMMIT');
+      return res.json({mensagem:'Chegada confirmada. O aviso está disponível no acompanhamento do cliente.',chegada_em:result.rows[0].chegada_em});
+    }
     if(acao==='entregar'&&atual.codigo_entrega_hash){
       if(atual.bloqueado){await client.query('ROLLBACK');return res.status(429).json({mensagem:'Muitas tentativas. Aguarde 15 minutos.'})}
       const codigo=req.body?.codigo_entrega;if(typeof codigo!=='string'||!/^\d{4}$/.test(codigo)){await client.query('ROLLBACK');return res.status(400).json({mensagem:'Informe o código de entrega de quatro dígitos.'})}

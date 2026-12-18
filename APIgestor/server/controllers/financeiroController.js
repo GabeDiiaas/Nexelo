@@ -136,15 +136,17 @@ async function abrirCaixa(req, res) {
     const empresa = id(req.query.cod_emp, 'cod_emp');
     const usuario = id(req.body?.cod_usu ?? req.body?.usuario_id, 'cod_usu');
     const nome = texto(req.body?.nome, 'nome', 100, true);
+    const forma = req.body?.forma_abertura ?? 'DINHEIRO';
+    if (!['DINHEIRO','PIX'].includes(forma)) falhar('Informe Dinheiro ou Pix na abertura.');
     const saldo = decimal(req.body?.saldo_inicial ?? 0, 'saldo_inicial', true);
     const observacoes = texto(req.body?.observacoes, 'observacoes', 5000);
     const resultado = await pool.query(
-      `INSERT INTO caixa (cod_emp,nome,cod_usu,saldo_inicial,status,observacoes,aberto_em,criado_em,atualizado_em)
-       SELECT $1,$2,$3,$4,'ABERTO',$5,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
+      `INSERT INTO caixa (cod_emp,nome,cod_usu,saldo_inicial,saldo_inicial_pix,status,observacoes,aberto_em,criado_em,atualizado_em)
+       SELECT $1,$2,$3,$4,$6,'ABERTO',$5,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
         WHERE EXISTS (SELECT 1 FROM usuarios u WHERE u.cod_usu=$3
           AND (u.cod_emp=$1 OR EXISTS (SELECT 1 FROM usuario_empresas ue WHERE ue.cod_usu=u.cod_usu AND ue.emp_codi=$1)))
           AND NOT EXISTS (SELECT 1 FROM caixa c WHERE c.cod_emp=$1 AND c.status='ABERTO')
-       RETURNING *`, [empresa, nome, usuario, saldo, observacoes],
+       RETURNING *`, [empresa, nome, usuario, forma==='PIX'?0:saldo, observacoes, forma==='PIX'?saldo:null],
     );
     if (!resultado.rows.length) return res.status(409).json({ sucesso: false,
       mensagem: 'Já existe um caixa aberto ou o usuário não pertence à empresa.' });
@@ -332,5 +334,33 @@ async function excluirMovimentacao(req, res) {
   } catch (erro) { return responderErro(res, erro); }
 }
 
-module.exports = { limparRegistros, listarCaixas, abrirCaixa, fecharCaixa, reabrirCaixa, excluirCaixa, listarMovimentacoes,
+async function listarReceitas(req,res) {
+  try {
+    const usuario=obterSessao(req)?.usuario;
+    if(!usuario) falhar('Entre novamente para continuar.',401);
+    const empresa=id(req.query.cod_emp,'cod_emp');
+    const acesso=await pool.query(
+      `SELECT 1 FROM usuarios u WHERE u.id=$1 AND
+        (EXISTS (SELECT 1 FROM usuario_empresas ue WHERE ue.cod_usu=u.cod_usu AND ue.emp_codi=$2)
+        OR (u.cod_emp=$2 AND NOT EXISTS (SELECT 1 FROM usuario_empresas ue WHERE ue.cod_usu=u.cod_usu)))`,
+      [usuario.id,empresa]);
+    if(!acesso.rowCount) falhar('Sem acesso à empresa.',403);
+    const result=await pool.query(
+      `SELECT 'Venda' AS origem,v.id,v.cod_venda::text AS numero,c.nome AS cliente,v.criado_em,
+              v.forma_pagamento::text AS meio,v.status::text AS status,v.valor_venda-COALESCE(v.desconto,0) AS valor,
+              (SELECT jsonb_agg(jsonb_build_object('nome',i.descricao,'quantidade',i.quantidade,'valor',i.valor_unitario))
+                 FROM venda_itens i WHERE i.venda_id=v.id) AS itens
+         FROM vendas v LEFT JOIN clientes c ON c.id=v.cliente_id AND c.cod_emp=v.cod_emp
+        WHERE v.cod_emp=$1
+        UNION ALL
+       SELECT 'Pedido',p.id,p.id::text,p.cliente_nome,p.criado_em,p.forma_pagamento::text,p.status::text,p.total,
+              (SELECT jsonb_agg(jsonb_build_object('nome',i->>'nome','quantidade',i->>'quantidade','valor',i->>'valor'))
+                 FROM jsonb_array_elements(p.itens::jsonb) i)
+         FROM app_web_pedidos p WHERE p.cod_emp=$1
+        ORDER BY criado_em DESC`,[empresa]);
+    res.set('Cache-Control','no-store').json({receitas:result.rows});
+  } catch(erro){return responderErro(res,erro)}
+}
+
+module.exports = { listarReceitas, limparRegistros, listarCaixas, abrirCaixa, fecharCaixa, reabrirCaixa, excluirCaixa, listarMovimentacoes,
   relatorioFuncionarios, criarMovimentacao: salvarMovimentacao(false), editarMovimentacao: salvarMovimentacao(true), excluirMovimentacao };

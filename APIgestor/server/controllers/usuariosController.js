@@ -138,6 +138,7 @@ async function salvarPermissoes(req, res) {
 }
 
 const consultaUsuarios = `SELECT u.id,u.nome,u.email,u.cod_emp,u.cod_usu,u.cod_perfil,u.codigo,u.criado_em,
+  u.acesso_ativo,
   f.id AS funcionario_id,f.nome AS funcionario_nome,f.ativo AS funcionario_ativo,
   p.cod_fun AS perfil_codigo,p.nome AS perfil_nome,p.ativo AS perfil_ativo,
   COALESCE((SELECT json_agg(json_build_object('id_empresa',e.id_empresa,'nome_fantasia',e.nome_fantasia,
@@ -153,7 +154,7 @@ const consultaUsuarios = `SELECT u.id,u.nome,u.email,u.cod_emp,u.cod_usu,u.cod_p
 
 function serializarUsuario(usuario) {
   return { id: usuario.id, nome: usuario.nome, email: usuario.email, cod_emp: usuario.cod_emp, cod_usu: usuario.cod_usu,
-    codigo: usuario.codigo || null, criado_em: usuario.criado_em,
+    codigo: usuario.codigo || null, criado_em: usuario.criado_em, acesso_ativo: usuario.acesso_ativo !== false,
     empresas: Array.isArray(usuario.empresas) ? usuario.empresas : [],
     funcionario: usuario.funcionario_id == null ? null : { id: usuario.funcionario_id, nome: usuario.funcionario_nome, ativo: usuario.funcionario_ativo },
     perfil: usuario.cod_perfil == null ? null : { id: usuario.cod_perfil, cod_fun: usuario.perfil_codigo,
@@ -362,15 +363,39 @@ async function editarUsuario(req, res) {
     return res.json({ sucesso: true, mensagem: 'Usuário atualizado com sucesso.', usuario: await buscarUsuario(empresa, usuarioId) });
   } catch (erro) { return responderErro(res, erro); }
 }
+async function alterarAcessoUsuario(req, res) {
+  try {
+    const usuarioId = id(req.params.id, 'id');
+    const administrador = obterSessao(req)?.usuario;
+    if (!administrador) falhar('Sessão não encontrada.', 401);
+    const ativo = req.body?.ativo;
+    if (typeof ativo !== 'boolean') falhar('Informe se o acesso deve ficar ativo.');
+    if (String(administrador.id) === String(usuarioId)) falhar('Você não pode alterar o acesso da própria conta em uso.', 403);
+    const result = await pool.query(
+      `UPDATE usuarios SET acesso_ativo=$2,
+         versao_acesso=versao_acesso+CASE WHEN acesso_ativo<>$2 THEN 1 ELSE 0 END
+       WHERE id=$1 RETURNING acesso_ativo`, [usuarioId, ativo],
+    );
+    if (!result.rowCount) falhar('Usuário não encontrado.', 404);
+    return res.json({ sucesso: true, ativo: result.rows[0].acesso_ativo });
+  } catch (erro) {
+    if (erro.code === '42703') return res.status(503).json({ mensagem: 'Atualize o banco com database/usuarios_acesso_ativo.sql.' });
+    return responderErro(res, erro);
+  }
+}
 async function excluirUsuario(req, res) {
   try {
+    const usuarioId = id(req.params.id, 'id');
+    const administrador = obterSessao(req)?.usuario;
+    if (!administrador) falhar('Sessão não encontrada.', 401);
+    if (String(administrador.id) === String(usuarioId)) falhar('Você não pode excluir a própria conta em uso.', 403);
     const resultado = await pool.query(
       `WITH removido AS (DELETE FROM usuarios WHERE cod_emp=$1 AND id=$2 RETURNING id,cod_usu),
        desvinculados AS (
          UPDATE funcionarios SET cod_usu=NULL,atualizado_em=CURRENT_TIMESTAMP
           WHERE cod_emp=$1 AND cod_usu IN (SELECT cod_usu FROM removido WHERE cod_usu IS NOT NULL)
        ) SELECT id FROM removido`,
-      [id(req.query.cod_emp, 'cod_emp'), id(req.params.id, 'id')]);
+      [id(req.query.cod_emp, 'cod_emp'), usuarioId]);
     if (!resultado.rows.length) return res.status(404).json({ sucesso: false, mensagem: 'Usuário não encontrado.' });
     return res.json({ sucesso: true, mensagem: 'Usuário excluído com sucesso.', id: resultado.rows[0].id });
   } catch (erro) { return responderErro(res, erro); }
@@ -388,6 +413,7 @@ async function login(req, res) {
     const parametros = loginPorChave ? [chaveAcesso] : [loginEmail, senha];
     const resultado = await pool.query(
       `SELECT u.id,u.nome,u.email,u.cod_emp,u.cod_usu,p.id AS perfil_id,p.cod_fun,
+              u.versao_acesso,
               p.nome AS nome_perfil,f.id AS funcionario_id,f.nome AS funcionario_nome,
               COALESCE((SELECT json_agg(json_build_object('id_empresa',e.id_empresa,'nome_fantasia',e.nome_fantasia,
                                 'razao_social',e.razao_social,'ativo',e.ativo) ORDER BY COALESCE(e.nome_fantasia,e.razao_social))
@@ -399,12 +425,12 @@ async function login(req, res) {
                        '[]'::json) AS empresas
          FROM usuarios u LEFT JOIN funcoes p ON p.id=u.cod_perfil AND (p.cod_emp=u.cod_emp OR p.cod_emp IS NULL)
          LEFT JOIN funcionarios f ON f.cod_usu=u.cod_usu AND f.cod_emp=u.cod_emp
-        WHERE ${filtro} LIMIT 1`, parametros,
+        WHERE (${filtro}) AND u.acesso_ativo LIMIT 1`, parametros,
     );
     const usuario = resultado.rows[0];
     if (!usuario) return res.status(401).json({ sucesso: false, mensagem: loginPorChave ? 'Chave de acesso inválida.' : 'Email ou senha inválidos.' });
     const permissoes = await consultarPermissoes(String(usuario.cod_usu), String(usuario.cod_emp));
-    const usuarioAutenticado = { id: usuario.id, nome: usuario.nome, email: usuario.email,
+    const usuarioAutenticado = { id: usuario.id, nome: usuario.nome, email: usuario.email, versao_acesso: usuario.versao_acesso,
       cod_emp: usuario.cod_emp, cod_usu: usuario.cod_usu, empresas: usuario.empresas || [], funcionario: usuario.funcionario_id == null ? null : { id: usuario.funcionario_id, nome: usuario.funcionario_nome },
       perfil: { id: usuario.perfil_id, cod_fun: usuario.cod_fun, nome: usuario.nome_perfil }, permissoes };
     criarSessao(res, usuarioAutenticado, corpo.conectarAutomaticamente === true || corpo.rememberMe === true);
@@ -428,4 +454,4 @@ async function logout(req, res) {
 }
 
 module.exports = { consultarSenhaUsuario, login, listarUsuarios, listarFuncoes, listarPermissoes, salvarPermissoes,
-  criarUsuario, editarUsuario, excluirUsuario, consultarPreferenciaNotificacoes, atualizarPreferenciaNotificacoes, consultarSessao, logout };
+  criarUsuario, editarUsuario, excluirUsuario, alterarAcessoUsuario, consultarPreferenciaNotificacoes, atualizarPreferenciaNotificacoes, consultarSessao, logout };

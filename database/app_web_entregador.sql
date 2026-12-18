@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS public.app_web_entregas (
   finalizada_em TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS app_web_entregas_usuario_idx ON public.app_web_entregas(cod_emp,entregador_id,aceita_em DESC);
+ALTER TABLE public.app_web_entregas ADD COLUMN IF NOT EXISTS chegada_em TIMESTAMPTZ;
 -- Confira se o código 20 está livre para a tela Entregador.
 INSERT INTO public.telas (cod_usu,cod_tela)
 SELECT NULL,'20' WHERE NOT EXISTS (SELECT 1 FROM public.telas WHERE cod_tela::text='20');

@@ -30,8 +30,11 @@ ALTER TABLE public.app_web_config ADD COLUMN IF NOT EXISTS horarios_semanais JSO
 ALTER TABLE public.app_web_pedidos ADD COLUMN IF NOT EXISTS agendado_para TIMESTAMP WITHOUT TIME ZONE;
 ALTER TABLE public.app_web_config ADD COLUMN IF NOT EXISTS endereco TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.app_web_config ADD COLUMN IF NOT EXISTS aceita_troco BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.app_web_config ADD COLUMN IF NOT EXISTS formas_pagamento JSONB NOT NULL
+  DEFAULT '["PIX","DINHEIRO","CARTAO_CREDITO","CARTAO_DEBITO"]'::jsonb;
 ALTER TABLE public.app_web_config ADD COLUMN IF NOT EXISTS aceita_agendamento BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.app_web_config ADD COLUMN IF NOT EXISTS aprovar_pedidos_automaticamente BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.app_web_config ADD COLUMN IF NOT EXISTS pedidos_somente_hoje BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.app_web_pedidos ADD COLUMN IF NOT EXISTS forma_pagamento VARCHAR(30);
 ALTER TABLE public.app_web_pedidos ADD COLUMN IF NOT EXISTS troco_para NUMERIC(15,2);
 ALTER TABLE public.app_web_pedidos ADD COLUMN IF NOT EXISTS codigo_entrega_hash TEXT;

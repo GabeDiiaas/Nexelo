@@ -1,5 +1,8 @@
+const {validarDescontos}=require('../utils/gerenciador');
 const pool = require('../database');
 const { obterSessao } = require('../session');
+const { obterBairro } = require('../utils/bairrosEntrega');
+const { validarEntrega } = require('../utils/dadosEntrega');
 
 function falhar(mensagem, status = 400) {
   throw Object.assign(new Error(mensagem), { status });
@@ -144,17 +147,18 @@ async function inserirItem(client, vendaId, codEmp, body) {
 }
 async function recalcular(client, vendaId) {
   const resultado = await client.query(
-      `UPDATE vendas SET valor_venda = t.total, comissao = t.comissao,
+      `UPDATE vendas SET valor_venda = t.total + COALESCE((to_jsonb(vendas)->>'taxa_entrega')::numeric,0), comissao = t.comissao,
       atualizado_em = CURRENT_TIMESTAMP
        FROM (SELECT COALESCE(SUM(valor_total - COALESCE(desconto,0)),0) AS total,
                    COALESCE(SUM(comissao_valor),0) AS comissao
              FROM venda_itens WHERE venda_id = $1) t
      WHERE vendas.id = $1 RETURNING vendas.*`, [vendaId],
   );
-  if (Number(resultado.rows[0].desconto) > Number(resultado.rows[0].valor_venda)) {
+  const venda = resultado.rows[0];
+  if (Math.round(Number(venda.desconto) * 100) + Math.round(Number(venda.taxa_entrega || 0) * 100) > Math.round(Number(venda.valor_venda) * 100)) {
     falhar('desconto não pode superar o total dos itens.');
   }
-  return resultado.rows[0];
+  return venda;
 }
 async function comItens(client, venda) {
   const itens = await client.query('SELECT * FROM venda_itens WHERE venda_id = $1 AND cod_emp=$2 ORDER BY id', [venda.id, venda.cod_emp]);
@@ -256,6 +260,20 @@ async function criarVenda(req, res) {
     const dados = dadosVenda(body);
     if (body.itens !== undefined && !Array.isArray(body.itens)) falhar('itens deve ser uma lista.');
     const venda = await transacao(async (client) => {
+      await validarDescontos(client,scope[0],obterSessao(req)?.usuario?.id,body);
+      let taxaEntrega;
+      if (body.entrega != null) {
+        try {
+          const bairro = await obterBairro(client, scope[0], body.entrega.bairro_id);
+          const entrega = validarEntrega({tipo_entrega:'ENTREGA',endereco_entrega:body.entrega.endereco}, bairro.taxa, true);
+          if (entrega.taxaCentavos !== body.entrega.taxa_centavos) falhar('A taxa do bairro mudou. Selecione a opção de entrega novamente.', 409);
+          taxaEntrega = bairro.taxa;
+          dados[5] = [`Entrega em ${entrega.endereco} · ${bairro.nome}`, dados[5]].filter(Boolean).join('\n');
+        } catch (erro) {
+          if (erro.code || erro.status) throw erro;
+          falhar(erro.message);
+        }
+      }
       // Serializa a checagem de códigos também quando a tabela não tem UNIQUE.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`vendas:${scope[0]}:${scope[1]}:${codigo}`]);
       const existente = await client.query('SELECT id FROM vendas WHERE cod_emp=$1 AND cod_usu=$2 AND cod_venda=$3', [...scope, codigo]);
@@ -266,6 +284,9 @@ async function criarVenda(req, res) {
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) RETURNING *`,
         [scope[0], perfil, scope[1], codigo, ...dados],
       );
+      if(taxaEntrega !== undefined) {
+        await client.query('UPDATE vendas SET taxa_entrega=$2 WHERE id=$1',[resultado.rows[0].id,taxaEntrega]);
+      }
       for (const item of body.itens || []) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) falhar('Item inválido.');
          await inserirItem(client, resultado.rows[0].id, scope[0], item);
@@ -284,6 +305,7 @@ async function editarVenda(req, res) {
     const dados = dadosVenda(body);
     const venda = await transacao(async (client) => {
       const atual = await localizar(client, req);
+      if(Number(body.desconto)!==Number(atual.desconto))await validarDescontos(client,atual.cod_emp,obterSessao(req)?.usuario?.id,body);
       await client.query(
         `UPDATE vendas SET cliente_id=$1,caixa_id=$2,desconto=$3,
          status=$4,forma_pagamento=$5,observacoes=$6,troco=$7,atualizado_em=CURRENT_TIMESTAMP WHERE id=$8`, [...dados, atual.id],
@@ -396,10 +418,12 @@ function operacaoItens(operacao) {
         }
         let item;
         if (operacao === 'criar') {
+          await validarDescontos(client,venda.cod_emp,obterSessao(req)?.usuario?.id,{itens:[corpo(req)]});
           item = (await inserirItem(client, venda.id, venda.cod_emp, corpo(req))).rows[0];
         } else if (operacao === 'editar') {
           const body = corpo(req);
-          const editorId = id(body.editor_id, 'editor_id');
+          const editorId = id(obterSessao(req)?.usuario?.id, 'editor_id');
+          await validarDescontos(client,venda.cod_emp,editorId,{itens:[body]});
           const administrador = await client.query(
             `SELECT 1 FROM usuarios u LEFT JOIN funcoes f ON f.id=u.cod_perfil
               WHERE u.id=$2 AND (u.cod_emp=$1 OR EXISTS
